@@ -146,6 +146,19 @@ class EvaluationSummary:
         return asdict(self)
 
 
+def _score_item_match(
+    g_item: dict[str, Any], p_item: dict[str, Any], numeric_tolerance: float
+) -> int:
+    score = 0
+    for k, g_val in g_item.items():
+        if _is_empty(g_val):
+            continue
+        p_val = p_item.get(k)
+        if not _is_empty(p_val) and values_match_normalized(g_val, p_val, numeric_tolerance):
+            score += 1
+    return score
+
+
 def evaluate_line_items(
     field_name: str,
     gold_items: list[dict[str, Any]],
@@ -164,12 +177,16 @@ def evaluate_line_items(
         matched_idx: int | None = None
         if match_key is not None and not _is_empty(g_item.get(match_key)):
             g_id = normalize_value(g_item.get(match_key))
-            for p_idx, p_item in enumerate(pred_items):
-                if p_idx in used_pred:
-                    continue
-                if normalize_value(p_item.get(match_key)) == g_id:
-                    matched_idx = p_idx
-                    break
+            candidates = [
+                p_idx
+                for p_idx, p_item in enumerate(pred_items)
+                if p_idx not in used_pred and normalize_value(p_item.get(match_key)) == g_id
+            ]
+            if candidates:
+                matched_idx = max(
+                    candidates,
+                    key=lambda p_idx: _score_item_match(g_item, pred_items[p_idx], numeric_tolerance),
+                )
         elif idx < len(pred_items) and idx not in used_pred:
             matched_idx = idx
 

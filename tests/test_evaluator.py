@@ -3,6 +3,7 @@ from tr_doc_eval.evaluator import (
     evaluate_pair,
     normalize_date,
     normalize_value,
+    parse_number,
     values_match_normalized,
 )
 
@@ -14,6 +15,21 @@ def test_normalize_turkish_currency_case_and_dates():
     assert normalize_date("15/03/2026") == "2026-03-15"
     assert normalize_date("2026-03-15") == "2026-03-15"
     assert normalize_date("99.99.2026") is None
+
+
+def test_invalid_calendar_dates_are_not_normalized():
+    assert normalize_date("29.02.2026") is None  # non-leap year
+    assert normalize_date("31.04.2026") is None  # April has 30 days
+    assert normalize_date("29.02.2024") == "2024-02-29"  # valid leap year
+
+
+def test_negative_refund_and_turkish_thousands_grouping():
+    assert parse_number("-1.250,50 TL") == -1250.5
+    assert values_match_normalized("-1.250,50 TL", -1250.50, numeric_tolerance=0.01)
+    assert not values_match_normalized("-1.250,50 TL", 1250.50, numeric_tolerance=0.01)
+    # Turkish convention: single dot with 3 trailing digits means thousands separator
+    assert parse_number("1.234") == 1234.0
+    assert parse_number("1.234,50 ₺") == 1234.5
 
 
 def test_numeric_tolerance_matching():
@@ -64,3 +80,22 @@ def test_evaluate_line_items_order_independent():
     assert li.extra_items == 1
     assert li.total_gold_subfields == 6
     assert li.normalized_subfields == 3
+
+
+def test_evaluate_line_items_duplicate_item_code_picks_best_match():
+    gold_items = [
+        {"urun_kodu": "STK-101", "adet": 10, "birim_fiyat": "100,00 TL"},
+        {"urun_kodu": "STK-101", "adet": 5, "birim_fiyat": "100,00 TL"},
+    ]
+    pred_items = [
+        {"urun_kodu": "STK-101", "adet": 5, "birim_fiyat": "100.00"},
+        {"urun_kodu": "STK-101", "adet": 10, "birim_fiyat": "100.00"},
+    ]
+
+    li = evaluate_line_items("kalemler", gold_items, pred_items)
+
+    assert li.matched_items == 2
+    assert li.missing_items == 0
+    assert li.extra_items == 0
+    assert li.total_gold_subfields == 6
+    assert li.normalized_subfields == 6
