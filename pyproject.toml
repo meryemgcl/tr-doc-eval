@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tr-doc-eval"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lightweight evaluation CLI for structured Turkish document extraction (exact-match, normalized match, missing fields, hallucinations)."
 readme = "README.md"
 requires-python = ">=3.10"
