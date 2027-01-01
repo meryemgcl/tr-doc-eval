@@ -1,0 +1,20 @@
+{
+  "fatura_no": "FTR-2026-042",
+  "tarih": "2026-03-15",
+  "tedarikci": "marmara endüstri ltd. şti.",
+  "toplam_tutar": "24000.005",
+  "kalemler": [
+    {
+      "urun_kodu": "STK-204",
+      "aciklama": "Basınç Sensörü",
+      "adet": 5,
+      "birim_fiyat": "2400.00"
+    },
+    {
+      "urun_kodu": "STK-101",
+      "aciklama": "Paslanmaz Vana",
+      "adet": 10,
+      "birim_fiyat": "1200.00"
+    }
+  ]
+}

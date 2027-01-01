@@ -2,15 +2,15 @@
 
 Türkçe belge çıkarım (fatura, teklif/RFQ, sözleşme özeti vb.) çıktılarının **gerçek (ground-truth) JSON** verisine karşı alan bazlı doğruluğunu ölçen hafif, deterministik değerlendirme aracı.
 
-> Amaç: Prompt veya model değiştirdiğinizde "daha iyi görünüyor" yerine **ölçülebilir fark** görmek.
+> Amaç: Prompt veya model değiştirdiğinizde "daha iyi görünüyor" yerine **ölçülebilir fark** görmek — sıfır dış bağımlılık, sıfır LLM-as-a-Judge şişkinliği.
 
-## Ölçtüğü Metrikler (v0.1)
+## Ölçtüğü Metrikler (v0.2)
 
 - **Exact Match:** Ground-truth ile birebir aynı alan oranı
-- **Normalized Match:** Türkçe büyük/küçük harf, boşluk ve para birimi/ondalık farklarını normalize ederek eşleşme
-- **Missing Fields:** Beklenen ama çıkarımda eksik/boş kalan alan sayısı
-- **Hallucinated / Extra Fields:** Ground-truth'ta `null` veya olmayan ama modelin uydurduğu alan sayısı
-- **Field-level Accuracy:** Her alan (`toplam_tutar`, `vergi_no`, `vade_gunu` vb.) için ayrı doğruluk dökümü
+- **Normalized Match:** Türkçe büyük/küçük harf, boşluk, para birimi, tarih (`GG.AA.YYYY` ↔ `YYYY-MM-DD`) ve sayısal tolerans (`--tolerance`, varsayılan `0.01`) ile eşleşme
+- **Line-Items Evaluation:** İç içe kalem tabloları (`list[dict]`) için **sıra-bağımsız** eşleştirme (`urun_kodu` / `sku` / `kod` / `aciklama` vb.), eksik/fazla kalem ve alt-alan doğruluğu
+- **Missing / Hallucinated Fields:** Eksik kalan veya ground-truth'ta `null` olup modelin uydurduğu alanlar
+- **CI Threshold Gates:** `--min-exact`, `--min-normalized`, `--max-hallucinations` eşikleri sağlanmadığında exit code `1`
 
 ## Kurulum
 
@@ -20,10 +20,16 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-## Hızlı Kullanım
+## Kullanım
 
 ```bash
 tr-doc-eval --gold examples/gold --pred examples/pred --out reports/eval_report.json
+```
+
+CI regresyon kapısı olarak:
+
+```bash
+tr-doc-eval --gold examples/gold --pred examples/pred --min-normalized 0.80 --max-hallucinations 1
 ```
 
 ## Test ve Kalite Kontrol
@@ -33,25 +39,8 @@ ruff check src tests
 pytest -v
 ```
 
-## Proje Yapısı
+## Bilinen Sınırlar (v0.2)
 
-```text
-tr-doc-eval/
-├── src/tr_doc_eval/
-│   ├── __init__.py
-│   ├── evaluator.py      # Çekirdek normalizasyon ve metrik hesaplama
-│   └── cli.py            # Komut satırı arayüzü
-├── examples/
-│   ├── gold/             # Ground-truth örnek JSON dosyaları
-│   └── pred/             # Model çıkarım örnek JSON dosyaları
-├── tests/
-│   └── test_evaluator.py # Birim testleri
-└── .github/workflows/
-    └── ci.yml            # ruff + pytest CI kapısı
-```
-
-## Bilinen Sınırlar (v0.1)
-
-- Yalnızca düz (flat) JSON alanları desteklenir; iç içe kalem tabloları (line-items / array) v0.2 yol haritasındadır.
-- Sayısal tolerans ve tarih formatı (`GG.AA.YYYY` ↔ `YYYY-MM-DD`) normalizasyonu henüz temel düzeydedir.
-- Örnek dosyalar sentetiktir; gerçek benchmark için anonimleştirilmiş en az 20 belge eklenmelidir.
+- Kalem tablosu eşleştirme tek anahtar alanı üzerinden çalışır; anahtarsız tablolarda liste sırasına düşer.
+- Derin (2+ seviye) iç içe nesne karşılaştırması kapsam dışıdır.
+- Örnek dosyalar sentetiktir; gerçek benchmark için anonimleştirilmiş en az 20 belge önerilir.

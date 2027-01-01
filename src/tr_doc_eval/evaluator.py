@@ -1,29 +1,99 @@
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+_TR_LOWER_MAP = str.maketrans(
+    {"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"}
+)
+_CURR_RE = re.compile(r"\s*(tl|try|₺|eur|€|usd|\$)\s*$")
+_ISO_DATE_RE = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$")
+_TR_DATE_RE = re.compile(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$")
+_ITEM_KEY_CANDIDATES = ("urun_kodu", "sku", "kod", "aciklama", "ad", "name")
 
-_TR_LOWER_MAP = str.maketrans({"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"})
+
+def normalize_date(text: str) -> str | None:
+    """Parse common ISO or Turkish calendar dates into YYYY-MM-DD."""
+    s = text.strip()
+    m = _ISO_DATE_RE.match(s)
+    if m:
+        year, month, day = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    else:
+        m = _TR_DATE_RE.match(s)
+        if not m:
+            return None
+        day, month, year = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_number(value: Any) -> float | None:
+    """Parse numeric values including Turkish formatted currency strings."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().translate(_TR_LOWER_MAP).lower()
+    text = _CURR_RE.sub("", text).strip()
+    if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?", text):
+        text = text.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?\d+,\d+", text):
+        text = text.replace(",", ".")
+    if re.fullmatch(r"-?\d+(\.\d+)?", text):
+        return float(text)
+    return None
 
 
 def normalize_value(value: Any) -> str:
-    """Normalize text/number values for Turkish document field comparisons."""
+    """Normalize text, date, and number values for Turkish document field comparisons."""
     if value is None:
         return ""
-    text = str(value).strip().translate(_TR_LOWER_MAP).lower()
-    text = re.sub(r"\s+", " ", text)
-    # Remove common currency symbols/suffixes when comparing monetary strings
-    text_no_curr = re.sub(r"\s*(tl|try|₺|eur|€|usd|\$)\s*$", "", text).strip()
-    # Normalize Turkish decimal format (e.g., 12.500,50 -> 12500.50)
-    if re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d+)?", text_no_curr):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    raw = str(value).strip()
+    if not raw:
+        return ""
+    iso_date = normalize_date(raw)
+    if iso_date is not None:
+        return iso_date
+    text = re.sub(r"\s+", " ", raw.translate(_TR_LOWER_MAP).lower())
+    text_no_curr = _CURR_RE.sub("", text).strip()
+    if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?", text_no_curr):
         return text_no_curr.replace(".", "").replace(",", ".")
-    if re.fullmatch(r"\d+,\d+", text_no_curr):
+    if re.fullmatch(r"-?\d+,\d+", text_no_curr):
         return text_no_curr.replace(",", ".")
     return text_no_curr
+
+
+def values_match_normalized(gold: Any, pred: Any, numeric_tolerance: float = 0.01) -> bool:
+    """Compare two scalar values using date, Turkish text, and numeric tolerance rules."""
+    g_num = parse_number(gold)
+    p_num = parse_number(pred)
+    if g_num is not None and p_num is not None:
+        return abs(g_num - p_num) <= numeric_tolerance
+    return normalize_value(gold) == normalize_value(pred)
+
+
+def _is_list_of_dicts(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and value.strip() == "")
+
+
+def _pick_item_key(gold_items: list[dict[str, Any]], pred_items: list[dict[str, Any]]) -> str | None:
+    sample = gold_items + pred_items
+    for candidate in _ITEM_KEY_CANDIDATES:
+        if any(not _is_empty(item.get(candidate)) for item in sample):
+            return candidate
+    return None
 
 
 @dataclass
@@ -36,6 +106,19 @@ class FieldStats:
 
 
 @dataclass
+class LineItemsResult:
+    field_name: str
+    gold_count: int
+    pred_count: int
+    matched_items: int
+    missing_items: int
+    extra_items: int
+    total_gold_subfields: int
+    normalized_subfields: int
+    match_key: str | None = None
+
+
+@dataclass
 class DocumentResult:
     doc_id: str
     total_fields: int
@@ -44,6 +127,7 @@ class DocumentResult:
     missing_fields: list[str] = field(default_factory=list)
     hallucinated_fields: list[str] = field(default_factory=list)
     mismatched_fields: dict[str, dict[str, Any]] = field(default_factory=dict)
+    line_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -54,6 +138,7 @@ class EvaluationSummary:
     normalized_match_rate: float
     missing_rate: float
     hallucination_count: int
+    line_items_summary: dict[str, Any]
     per_field: dict[str, dict[str, Any]]
     documents: list[dict[str, Any]]
 
@@ -61,7 +146,69 @@ class EvaluationSummary:
         return asdict(self)
 
 
-def evaluate_pair(doc_id: str, gold: dict[str, Any], pred: dict[str, Any]) -> tuple[DocumentResult, dict[str, FieldStats]]:
+def evaluate_line_items(
+    field_name: str,
+    gold_items: list[dict[str, Any]],
+    pred_items: list[dict[str, Any]],
+    numeric_tolerance: float = 0.01,
+) -> LineItemsResult:
+    """Match nested line-item dicts independently of list order."""
+    match_key = _pick_item_key(gold_items, pred_items)
+    used_pred: set[int] = set()
+    matched = 0
+    missing = 0
+    total_subfields = 0
+    norm_subfields = 0
+
+    for idx, g_item in enumerate(gold_items):
+        matched_idx: int | None = None
+        if match_key is not None and not _is_empty(g_item.get(match_key)):
+            g_id = normalize_value(g_item.get(match_key))
+            for p_idx, p_item in enumerate(pred_items):
+                if p_idx in used_pred:
+                    continue
+                if normalize_value(p_item.get(match_key)) == g_id:
+                    matched_idx = p_idx
+                    break
+        elif idx < len(pred_items) and idx not in used_pred:
+            matched_idx = idx
+
+        if matched_idx is None:
+            missing += 1
+            total_subfields += sum(1 for v in g_item.values() if not _is_empty(v))
+            continue
+
+        used_pred.add(matched_idx)
+        matched += 1
+        p_item = pred_items[matched_idx]
+        for k, g_val in g_item.items():
+            if _is_empty(g_val):
+                continue
+            total_subfields += 1
+            p_val = p_item.get(k)
+            if not _is_empty(p_val) and values_match_normalized(g_val, p_val, numeric_tolerance):
+                norm_subfields += 1
+
+    extra = len(pred_items) - len(used_pred)
+    return LineItemsResult(
+        field_name=field_name,
+        gold_count=len(gold_items),
+        pred_count=len(pred_items),
+        matched_items=matched,
+        missing_items=missing,
+        extra_items=extra,
+        total_gold_subfields=total_subfields,
+        normalized_subfields=norm_subfields,
+        match_key=match_key,
+    )
+
+
+def evaluate_pair(
+    doc_id: str,
+    gold: dict[str, Any],
+    pred: dict[str, Any],
+    numeric_tolerance: float = 0.01,
+) -> tuple[DocumentResult, dict[str, FieldStats]]:
     stats: dict[str, FieldStats] = {}
     all_keys = sorted(set(gold.keys()) | set(pred.keys()))
 
@@ -71,14 +218,24 @@ def evaluate_pair(doc_id: str, gold: dict[str, Any], pred: dict[str, Any]) -> tu
     missing_fields: list[str] = []
     hallucinated_fields: list[str] = []
     mismatched: dict[str, dict[str, Any]] = {}
+    line_item_results: list[dict[str, Any]] = []
 
     for key in all_keys:
         g_val = gold.get(key)
         p_val = pred.get(key)
-        fs = stats.setdefault(key, FieldStats())
 
-        g_empty = g_val is None or (isinstance(g_val, str) and g_val.strip() == "")
-        p_empty = p_val is None or (isinstance(p_val, str) and p_val.strip() == "")
+        if _is_list_of_dicts(g_val) or _is_list_of_dicts(p_val):
+            g_list = g_val if _is_list_of_dicts(g_val) else []
+            p_list = p_val if _is_list_of_dicts(p_val) else []
+            if not g_list and not p_list:
+                continue
+            li_res = evaluate_line_items(key, g_list, p_list, numeric_tolerance)
+            line_item_results.append(asdict(li_res))
+            continue
+
+        fs = stats.setdefault(key, FieldStats())
+        g_empty = _is_empty(g_val)
+        p_empty = _is_empty(p_val)
 
         if g_empty:
             if not p_empty:
@@ -99,7 +256,7 @@ def evaluate_pair(doc_id: str, gold: dict[str, Any], pred: dict[str, Any]) -> tu
             fs.normalized_match += 1
             exact_ok += 1
             norm_ok += 1
-        elif normalize_value(g_val) == normalize_value(p_val):
+        elif values_match_normalized(g_val, p_val, numeric_tolerance):
             fs.normalized_match += 1
             norm_ok += 1
         else:
@@ -113,11 +270,16 @@ def evaluate_pair(doc_id: str, gold: dict[str, Any], pred: dict[str, Any]) -> tu
         missing_fields=missing_fields,
         hallucinated_fields=hallucinated_fields,
         mismatched_fields=mismatched,
+        line_items=line_item_results,
     )
     return doc_result, stats
 
 
-def evaluate_directories(gold_dir: Path, pred_dir: Path) -> EvaluationSummary:
+def evaluate_directories(
+    gold_dir: Path,
+    pred_dir: Path,
+    numeric_tolerance: float = 0.01,
+) -> EvaluationSummary:
     gold_files = sorted(gold_dir.glob("*.json"))
     if not gold_files:
         raise FileNotFoundError(f"No .json files found in gold directory: {gold_dir}")
@@ -130,21 +292,33 @@ def evaluate_directories(gold_dir: Path, pred_dir: Path) -> EvaluationSummary:
     total_missing = 0
     total_hallucinated = 0
 
+    li_gold = 0
+    li_matched = 0
+    li_missing = 0
+    li_extra = 0
+    li_sub_total = 0
+    li_sub_norm = 0
+
     for gold_path in gold_files:
         pred_path = pred_dir / gold_path.name
         gold_data = json.loads(gold_path.read_text(encoding="utf-8"))
-        if pred_path.exists():
-            pred_data = json.loads(pred_path.read_text(encoding="utf-8"))
-        else:
-            pred_data = {}
+        pred_data = json.loads(pred_path.read_text(encoding="utf-8")) if pred_path.exists() else {}
 
-        doc_res, field_stats = evaluate_pair(gold_path.stem, gold_data, pred_data)
+        doc_res, field_stats = evaluate_pair(gold_path.stem, gold_data, pred_data, numeric_tolerance)
         docs.append(asdict(doc_res))
         total_gold += doc_res.total_fields
         total_exact += doc_res.exact_matches
         total_norm += doc_res.normalized_matches
         total_missing += len(doc_res.missing_fields)
         total_hallucinated += len(doc_res.hallucinated_fields)
+
+        for li in doc_res.line_items:
+            li_gold += li["gold_count"]
+            li_matched += li["matched_items"]
+            li_missing += li["missing_items"]
+            li_extra += li["extra_items"]
+            li_sub_total += li["total_gold_subfields"]
+            li_sub_norm += li["normalized_subfields"]
 
         for k, v in field_stats.items():
             agg = merged_fields.setdefault(k, FieldStats())
@@ -166,6 +340,15 @@ def evaluate_directories(gold_dir: Path, pred_dir: Path) -> EvaluationSummary:
         for k, v in sorted(merged_fields.items())
     }
 
+    line_items_summary = {
+        "gold_items": li_gold,
+        "matched_items": li_matched,
+        "missing_items": li_missing,
+        "extra_items": li_extra,
+        "item_recall": round(li_matched / li_gold, 4) if li_gold else None,
+        "subfield_accuracy": round(li_sub_norm / li_sub_total, 4) if li_sub_total else None,
+    }
+
     return EvaluationSummary(
         documents_evaluated=len(gold_files),
         total_gold_fields=total_gold,
@@ -173,6 +356,7 @@ def evaluate_directories(gold_dir: Path, pred_dir: Path) -> EvaluationSummary:
         normalized_match_rate=round(total_norm / denom, 4),
         missing_rate=round(total_missing / denom, 4),
         hallucination_count=total_hallucinated,
+        line_items_summary=line_items_summary,
         per_field=per_field_out,
         documents=docs,
     )
